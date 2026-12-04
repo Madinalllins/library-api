@@ -1,22 +1,37 @@
 openapi: 3.1.0
-
 info:
   title: Library API
   version: 1.0.0
-  description: |
+  description: >
     API для управления книгами, читателями и выдачами.
 
+
     Основные бизнес-правила:
+
     - книгу можно выдать только при наличии доступного экземпляра;
+
     - у читателя может быть не более пяти активных выдач;
+
     - дата возврата новой выдачи должна быть позже текущей даты;
+
     - книгу или читателя нельзя удалить при наличии активных выдач;
+
     - возврат книги выполняется отдельной операцией POST /loans/{id}/return.
 
+
+    Контракт описывает обязательства будущего сервера, а не реализует их. Даты examples — фиксированный
+    исторический сценарий: текущая дата при создании выдачи 2026-11-07 (UTC). Для живых запросов выбирайте
+    due_date позже текущей даты UTC.
+
+    Все ошибки используют ErrorResponse. Некорректные JSON, path/query и Idempotency-Key: 400; корректный
+    JSON, нарушающий схему тела или правило due_date: 422. Неизвестные и повторяющиеся query-параметры
+    отклоняются с 400.
+
+    Текущая дата и просрочка определяются в UTC. due_date — последний допустимый день возврата включительно;
+    overdue означает returned_at == null и due_date < текущая дата UTC.
 servers:
   - url: https://api.example.com/v1
-    description: Основной сервер
-
+    description: Иллюстративный адрес будущего сервера; работающий backend не предоставляется
 tags:
   - name: Books
     description: Операции с книгами
@@ -24,10 +39,8 @@ tags:
     description: Операции с читателями
   - name: Loans
     description: Операции с выдачами книг
-
 security:
   - BearerAuth: []
-
 paths:
   /books:
     get:
@@ -38,17 +51,23 @@ paths:
       parameters:
         - name: title
           in: query
-          description: Фильтр по названию книги
+          description: Список книг, не удалённых из каталога. title и author — поиск подстроки без учёта регистра; isbn
+            — точное совпадение строки, включая дефисы. available_only=true оставляет available_copies > 0;
+            false не ограничивает наличие.
           schema:
             type: string
         - name: author
           in: query
-          description: Фильтр по автору
+          description: Список книг, не удалённых из каталога. title и author — поиск подстроки без учёта регистра; isbn
+            — точное совпадение строки, включая дефисы. available_only=true оставляет available_copies > 0;
+            false не ограничивает наличие.
           schema:
             type: string
         - name: isbn
           in: query
-          description: Фильтр по ISBN
+          description: Список книг, не удалённых из каталога. title и author — поиск подстроки без учёта регистра; isbn
+            — точное совпадение строки, включая дефисы. available_only=true оставляет available_copies > 0;
+            false не ограничивает наличие.
           schema:
             type: string
         - name: available_only
@@ -87,7 +106,7 @@ paths:
                       - id: 1
                         title: Мастер и Маргарита
                         author: Михаил Булгаков
-                        isbn: "978-5-17-149256-2"
+                        isbn: 978-5-17-149256-2
                         published_year: 1967
                         total_copies: 5
                         available_copies: 3
@@ -96,9 +115,36 @@ paths:
                       limit: 20
                       total_items: 1
                       total_pages: 1
+                empty:
+                  summary: Нет совпадений
+                  value:
+                    data: []
+                    pagination:
+                      page: 1
+                      limit: 20
+                      total_items: 0
+                      total_pages: 0
+                beyond_last_page:
+                  summary: Страница за пределами результатов
+                  value:
+                    data: []
+                    pagination:
+                      page: 2
+                      limit: 20
+                      total_items: 1
+                      total_pages: 1
         "400":
           $ref: "#/components/responses/InvalidRequest"
-
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+      description: Список книг, не удалённых из каталога. title и author — поиск подстроки без учёта регистра; isbn
+        — точное совпадение строки, включая дефисы. available_only=true оставляет available_copies > 0; false
+        не ограничивает наличие. По умолчанию sort=title. Фильтры объединяются через AND. Сначала фильтрация,
+        затем сортировка, затем пагинация. При равных значениях сортировки дополнительный порядок id ASC. По
+        умолчанию order=asc, page=1, limit=20 (максимум 100). total_items — число записей после фильтрации до
+        пагинации; total_pages=ceil(total_items/limit), при отсутствии записей 0. Пустая или выходящая за
+        пределы результатов страница возвращает 200, data=[] и запрошенный page с актуальными итогами.
+        Пагинация не гарантирует снимок данных между запросами.
     post:
       tags:
         - Books
@@ -116,7 +162,7 @@ paths:
                 value:
                   title: Мастер и Маргарита
                   author: Михаил Булгаков
-                  isbn: "978-5-17-149256-2"
+                  isbn: 978-5-17-149256-2
                   published_year: 1967
                   total_copies: 5
       responses:
@@ -127,7 +173,8 @@ paths:
               description: Адрес созданной книги
               schema:
                 type: string
-                example: /books/1
+                example: /v1/books/1
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -135,25 +182,28 @@ paths:
               examples:
                 created_book:
                   summary: Созданная книга
-                  value:
+                  value: &a1
                     id: 1
                     title: Мастер и Маргарита
                     author: Михаил Булгаков
-                    isbn: "978-5-17-149256-2"
+                    isbn: 978-5-17-149256-2
                     published_year: 1967
                     total_copies: 5
                     available_copies: 5
         "400":
           $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
-          $ref: "#/components/responses/ValidationError"
-
+          $ref: "#/components/responses/BookValidationError"
+      description: Создаёт запись каталога; available_copies изначально равен total_copies. Все поля BookInput
+        обязательны; серверные и неизвестные поля запрещены. ISBN уникален среди неудалённых книг по точной
+        строке; дубликат даёт 409 CONFLICT. Возвращает 201 и Location с префиксом /v1.
   /books/{id}:
     parameters:
       - $ref: "#/components/parameters/ResourceId"
-
     get:
       tags:
         - Books
@@ -166,9 +216,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Book"
+              examples:
+                success:
+                  value: *a1
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
-
+      description: Возвращает неудалённую книгу и вычисленный остаток. Корректный, но отсутствующий или удалённый id
+        даёт 404; нецелый или неположительный id — 400.
     put:
       tags:
         - Books
@@ -180,6 +238,14 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/BookInput"
+            examples:
+              replacement:
+                value:
+                  title: Мастер и Маргарита
+                  author: Михаил Булгаков
+                  isbn: 978-5-17-149256-2
+                  published_year: 1967
+                  total_copies: 5
       responses:
         "200":
           description: Книга обновлена
@@ -187,29 +253,43 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Book"
+              examples:
+                success:
+                  value: *a1
         "400":
           $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
-          $ref: "#/components/responses/ValidationError"
-
+          $ref: "#/components/responses/BookValidationError"
+      description: Полностью заменяет все изменяемые поля существующей книги; все поля BookInput обязательны, upsert
+        не выполняется. available_copies = total_copies - число активных выдач книги. Нельзя уменьшить
+        total_copies ниже числа активных выдач (409 CONFLICT). Дублирующий ISBN даёт 409 CONFLICT. Проверка и
+        обновление атомарны относительно выдачи и возврата.
     delete:
       tags:
         - Books
       summary: Удалить книгу
-      description: Книгу нельзя удалить, если у неё есть активные выдачи.
+      description: "Удаляет книгу из каталога. При активных выдачах (включая просроченные) — 409
+        BUSINESS_RULE_VIOLATION. Завершённые Loan сохраняются с исходным book_id: сервер использует логическое
+        удаление, идентификаторы не переиспользуются. GET удалённой книги даёт 404. Повторное удаление — 404.
+        Успех — 204 без тела."
       operationId: deleteBook
       responses:
         "204":
           description: Книга удалена
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/BusinessRuleViolation"
-
   /readers:
     get:
       tags:
@@ -219,12 +299,14 @@ paths:
       parameters:
         - name: full_name
           in: query
-          description: Фильтр по имени читателя
+          description: Список неудалённых читателей. full_name — подстрока без учёта регистра; email — точное совпадение
+            без учёта регистра.
           schema:
             type: string
         - name: email
           in: query
-          description: Фильтр по электронной почте
+          description: Список неудалённых читателей. full_name — подстрока без учёта регистра; email — точное совпадение
+            без учёта регистра.
           schema:
             type: string
             format: email
@@ -248,9 +330,49 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ReaderList"
+              examples:
+                items:
+                  value:
+                    data:
+                      - &a2
+                        id: 10
+                        full_name: Анна Смирнова
+                        email: anna.smirnova@example.com
+                        registered_at: 2026-11-07T10:30:00Z
+                    pagination:
+                      page: 1
+                      limit: 20
+                      total_items: 1
+                      total_pages: 1
+                empty:
+                  summary: Нет совпадений
+                  value:
+                    data: []
+                    pagination:
+                      page: 1
+                      limit: 20
+                      total_items: 0
+                      total_pages: 0
+                beyond_last_page:
+                  summary: Страница за пределами результатов
+                  value:
+                    data: []
+                    pagination:
+                      page: 2
+                      limit: 20
+                      total_items: 1
+                      total_pages: 1
         "400":
           $ref: "#/components/responses/InvalidRequest"
-
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+      description: Список неудалённых читателей. full_name — подстрока без учёта регистра; email — точное совпадение
+        без учёта регистра. По умолчанию sort=full_name. Фильтры объединяются через AND. Сначала фильтрация,
+        затем сортировка, затем пагинация. При равных значениях сортировки дополнительный порядок id ASC. По
+        умолчанию order=asc, page=1, limit=20 (максимум 100). total_items — число записей после фильтрации до
+        пагинации; total_pages=ceil(total_items/limit), при отсутствии записей 0. Пустая или выходящая за
+        пределы результатов страница возвращает 200, data=[] и запрошенный page с актуальными итогами.
+        Пагинация не гарантирует снимок данных между запросами.
     post:
       tags:
         - Readers
@@ -276,22 +398,29 @@ paths:
               description: Адрес созданного читателя
               schema:
                 type: string
-                example: /readers/10
+                example: /v1/readers/10
+                format: uri-reference
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/Reader"
+              examples:
+                success:
+                  value: *a2
         "400":
           $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
-          $ref: "#/components/responses/ValidationError"
-
+          $ref: "#/components/responses/ReaderValidationError"
+      description: "Регистрирует читателя: full_name и email обязательны, registered_at назначает сервер. Email
+        уникален среди неудалённых читателей без учёта регистра; дубликат — 409 CONFLICT. Возвращает 201 и
+        Location с префиксом /v1."
   /readers/{id}:
     parameters:
       - $ref: "#/components/parameters/ResourceId"
-
     get:
       tags:
         - Readers
@@ -304,9 +433,17 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Reader"
+              examples:
+                success:
+                  value: *a2
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
-
+      description: Возвращает неудалённого читателя и серверную дату регистрации. Отсутствующий или удалённый
+        читатель — 404; некорректный id — 400.
     put:
       tags:
         - Readers
@@ -318,6 +455,11 @@ paths:
           application/json:
             schema:
               $ref: "#/components/schemas/ReaderInput"
+            examples:
+              replacement:
+                value:
+                  full_name: Анна Смирнова
+                  email: anna.smirnova@example.com
       responses:
         "200":
           description: Данные читателя обновлены
@@ -325,40 +467,63 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Reader"
+              examples:
+                success:
+                  value: *a2
         "400":
           $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
         "422":
-          $ref: "#/components/responses/ValidationError"
-
+          $ref: "#/components/responses/ReaderValidationError"
+      description: Полностью заменяет full_name и email существующего читателя. Оба поля обязательны; id и
+        registered_at сохраняются. Создание по неизвестному id не выполняется (404). Дубликат email без учёта
+        регистра — 409 CONFLICT.
     delete:
       tags:
         - Readers
       summary: Удалить читателя
-      description: Читателя нельзя удалить при наличии активных выдач.
+      description: Удаляет читателя при отсутствии активных выдач, включая просроченные; иначе 409
+        BUSINESS_RULE_VIOLATION. Завершённые Loan сохраняются с исходным reader_id посредством логического
+        удаления; id не переиспользуется. GET удалённого читателя и повторный DELETE дают 404. Успех — 204 без
+        тела.
       operationId: deleteReader
       responses:
         "204":
           description: Читатель удалён
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/BusinessRuleViolation"
-
   /loans:
     get:
       tags:
         - Loans
       summary: Получить список выдач
-      description: Для получения просроченных выдач используется status=overdue.
+      description: "Возвращает историю выдач, включая выдачи удалённых книг и читателей. Без status возвращаются все
+        выдачи. active: returned_at == null, включая просроченные; returned: returned_at != null; overdue:
+        returned_at == null и due_date < текущая дата UTC. book_id и reader_id — точное совпадение;
+        неизвестный положительный id в фильтре даёт пустой список, а не 404. По умолчанию sort=loaned_at. При
+        сортировке returned_at значения null идут последними при обоих направлениях. Фильтры объединяются
+        через AND. Сначала фильтрация, затем сортировка, затем пагинация. При равных значениях сортировки
+        дополнительный порядок id ASC. По умолчанию order=asc, page=1, limit=20 (максимум 100). total_items —
+        число записей после фильтрации до пагинации; total_pages=ceil(total_items/limit), при отсутствии
+        записей 0. Пустая или выходящая за пределы результатов страница возвращает 200, data=[] и запрошенный
+        page с актуальными итогами. Пагинация не гарантирует снимок данных между запросами."
       operationId: listLoans
       parameters:
         - name: status
           in: query
-          description: Статус выдачи
+          description: active включает overdue; returned означает returned_at != null; overdue — невозвращённые с
+            due_date раньше текущей даты UTC. Без фильтра — вся история.
           schema:
             type: string
             enum:
@@ -399,38 +564,97 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/LoanList"
+              examples:
+                items:
+                  value:
+                    data:
+                      - &a3
+                        id: 100
+                        book_id: 1
+                        reader_id: 10
+                        loaned_at: 2026-11-07T11:00:00Z
+                        due_date: 2026-11-21
+                        returned_at: null
+                    pagination:
+                      page: 1
+                      limit: 20
+                      total_items: 1
+                      total_pages: 1
+                empty:
+                  summary: Нет совпадений
+                  value:
+                    data: []
+                    pagination:
+                      page: 1
+                      limit: 20
+                      total_items: 0
+                      total_pages: 0
+                beyond_last_page:
+                  summary: Страница за пределами результатов
+                  value:
+                    data: []
+                    pagination:
+                      page: 2
+                      limit: 20
+                      total_items: 1
+                      total_pages: 1
         "400":
           $ref: "#/components/responses/InvalidRequest"
-
+        "401":
+          $ref: "#/components/responses/Unauthorized"
     post:
       tags:
         - Loans
       summary: Выдать книгу читателю
-      description: |
-        Книга выдаётся только при available_copies > 0.
+      description: >-
+        Создаёт выдачу только для существующих неудалённых книги и читателя (иначе 404). available_copies > 0
+        и число активных выдач читателя < 5 проверяются атомарно с созданием; нарушение — 409
+        BUSINESS_RULE_VIOLATION. Просроченные невозвращённые выдачи входят в лимит пяти. due_date должна быть
+        строго позже текущей даты UTC (иначе 422). available_copies = total_copies - число активных выдач
+        книги.
 
-        У читателя может быть не более пяти активных выдач.
-        Активной считается выдача, у которой returned_at равен null.
-        due_date должна быть позже текущей даты.
 
-        Idempotency-Key хранится 24 часа. Повторный запрос с тем же ключом
-        и тем же телом получает полный повтор исходного ответа: HTTP-код,
-        заголовки и тело. Если с тем же ключом передано другое тело,
-        сервер возвращает 409 с кодом IDEMPOTENCY_MISMATCH.
+        Обязателен Idempotency-Key: UUID. Область уникальности — стабильный идентификатор аутентифицированного
+        клиента (issuer + subject JWT), HTTP-метод, путь /v1/loans и ключ; смена токена того же клиента
+        область не меняет. Сначала проверяются аутентификация, заголовок и разбор JSON. Дублирующиеся имена
+        свойств JSON отклоняются с 400. Затем ключ атомарно резервируется с нормализованным телом: порядок
+        свойств и пробелы незначимы, сравнение по типам и значениям рекурсивно (1 и 1.0 эквивалентны); порядок
+        массивов и содержимое строк значимы. Затем выполняются проверка схемы и бизнес-правил.
 
-        Конкурентные запросы с одинаковым ключом не создают несколько выдач.
-        Только один запрос создаёт выдачу, остальные ожидают результат
-        и получают повтор сохранённого ответа.
+
+        При том же ключе и эквивалентном теле возвращается полный replay сохранённого финального ответа:
+        исходный HTTP-статус, тело и значимые заголовки, включая Location; request_id ошибки сохраняется.
+        Транспортные Date и Connection могут отличаться. Бизнес-проверки, включая due_date, при replay не
+        выполняются повторно. При другом теле — 409 IDEMPOTENCY_MISMATCH, также если первый запрос ещё
+        выполняется; его запись не заменяется. Конкурентные эквивалентные запросы ожидают результат одного
+        исполнителя и получают replay без повторного создания.
+
+
+        Хранятся финальные ответы 201, 404, 409 бизнес-правил и 422 в течение 24 часов от атомарной фиксации
+        финального результата. Предварительные 400/401, IDEMPOTENCY_MISMATCH и временные 5xx не сохраняются
+        как финальный результат. Запись in-progress не удаляется по TTL финальных ответов. После истечения 24
+        часов ключ считается новым: запрос проходит проверки заново и может создать новую выдачу; для новой
+        операции следует использовать новый UUID.
+
+
+        Создание Loan, изменение доступности и сохранение финального ответа идемпотентности должны
+        фиксироваться атомарно. При сбое до фиксации сервер восстанавливает или откатывает единственного
+        исполнителя; при сбое после фиксации повтор читает сохранённый ответ. При неопределённом исходе сервер
+        сначала восстанавливает состояние, а не запускает вторую выдачу. Временный сбой
+        ожидания/восстановления — 503; клиент повторяет с тем же ключом. Это требования к будущему backend, а
+        не гарантия самого OpenAPI.
       operationId: createLoan
       parameters:
         - name: Idempotency-Key
           in: header
           required: true
-          description: Уникальный ключ запроса, сохраняемый сервером на 24 часа
+          description: UUID операции в области клиента и POST /v1/loans. Финальный ответ хранится 24 часа; полная
+            политика описана в description операции.
           schema:
             type: string
             minLength: 1
             maxLength: 128
+            format: uuid
           example: 7e7f2bc9-919c-4422-9de3-98c76af79013
       requestBody:
         required: true
@@ -444,7 +668,7 @@ paths:
                 value:
                   book_id: 1
                   reader_id: 10
-                  due_date: "2026-11-21"
+                  due_date: 2026-11-21
       responses:
         "201":
           description: Выдача создана
@@ -453,7 +677,8 @@ paths:
               description: Адрес созданной выдачи
               schema:
                 type: string
-                example: /loans/100
+                example: /v1/loans/100
+                format: uri-reference
           content:
             application/json:
               schema:
@@ -461,26 +686,22 @@ paths:
               examples:
                 created_loan:
                   summary: Созданная выдача
-                  value:
-                    id: 100
-                    book_id: 1
-                    reader_id: 10
-                    loaned_at: "2026-11-07T11:00:00Z"
-                    due_date: "2026-11-21"
-                    returned_at: null
+                  value: *a3
         "400":
           $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/LoanConflict"
         "422":
           $ref: "#/components/responses/ValidationError"
-
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /loans/{id}:
     parameters:
       - $ref: "#/components/parameters/ResourceId"
-
     get:
       tags:
         - Loans
@@ -493,20 +714,27 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Loan"
+              examples:
+                success:
+                  value: *a3
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
-
+      description: Возвращает выдачу по id, включая завершённую выдачу после удаления книги или читателя.
+        Отсутствующая выдача — 404, некорректный id — 400.
   /loans/{id}/return:
     parameters:
       - $ref: "#/components/parameters/ResourceId"
-
     post:
       tags:
         - Loans
       summary: Оформить возврат книги
-      description: |
-        Операция устанавливает returned_at и увеличивает available_copies.
-        Повторный возврат уже возвращённой книги приводит к конфликту.
+      description: Без тела запроса. Атомарно устанавливает returned_at по текущему времени UTC и освобождает ровно
+        один экземпляр книги. Повторный или проигравший конкурентный возврат — 409 CONFLICT. Неизвестная
+        выдача — 404. Возвращает обновлённый Loan с 200.
       operationId: returnLoan
       responses:
         "200":
@@ -522,14 +750,17 @@ paths:
                     id: 100
                     book_id: 1
                     reader_id: 10
-                    loaned_at: "2026-11-07T11:00:00Z"
-                    due_date: "2026-11-21"
-                    returned_at: "2026-11-18T09:15:00Z"
+                    loaned_at: 2026-11-07T11:00:00Z
+                    due_date: 2026-11-21
+                    returned_at: 2026-11-18T09:15:00Z
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
-
+          $ref: "#/components/responses/ReturnConflict"
 components:
   securitySchemes:
     BearerAuth:
@@ -537,7 +768,6 @@ components:
       scheme: bearer
       bearerFormat: JWT
       description: Авторизация с помощью Bearer JWT
-
   parameters:
     ResourceId:
       name: id
@@ -548,7 +778,6 @@ components:
         type: integer
         format: int64
         minimum: 1
-
     Page:
       name: page
       in: query
@@ -557,7 +786,6 @@ components:
         type: integer
         minimum: 1
         default: 1
-
     Limit:
       name: limit
       in: query
@@ -567,7 +795,6 @@ components:
         minimum: 1
         maximum: 100
         default: 20
-
     SortOrder:
       name: order
       in: query
@@ -578,7 +805,6 @@ components:
           - asc
           - desc
         default: asc
-
   schemas:
     Book:
       type: object
@@ -597,6 +823,7 @@ components:
           format: int64
           readOnly: true
           example: 1
+          minimum: 1
         title:
           type: string
           minLength: 1
@@ -607,7 +834,12 @@ components:
           example: Михаил Булгаков
         isbn:
           type: string
-          example: "978-5-17-149256-2"
+          minLength: 10
+          maxLength: 17
+          example: 978-5-17-149256-2
+          description: Строка длиной 10–17 символов, допускающая представление с дефисами. Длина не проверяет
+            контрольную сумму ISBN; полноценная проверка ISBN не заявляется. Уникальность — точное совпадение
+            среди неудалённых книг.
         published_year:
           type: integer
           minimum: 0
@@ -620,12 +852,9 @@ components:
           type: integer
           minimum: 0
           readOnly: true
-          description: |
-            Количество доступных экземпляров. Сервер вычисляет значение
-            на основании total_copies и количества активных выдач.
-            Клиент не передаёт это поле.
+          description: "readOnly: total_copies минус число активных выдач данной книги, включая просроченные. Вычисляет
+            сервер; значение не может быть отрицательным. Клиент не передаёт поле."
           example: 3
-
     BookInput:
       type: object
       additionalProperties: false
@@ -648,7 +877,10 @@ components:
           type: string
           minLength: 10
           maxLength: 17
-          example: "978-5-17-149256-2"
+          example: 978-5-17-149256-2
+          description: Строка длиной 10–17 символов, допускающая представление с дефисами. Длина не проверяет
+            контрольную сумму ISBN; полноценная проверка ISBN не заявляется. Уникальность — точное совпадение
+            среди неудалённых книг.
         published_year:
           type: integer
           minimum: 0
@@ -657,7 +889,6 @@ components:
           type: integer
           minimum: 0
           example: 5
-
     Reader:
       type: object
       additionalProperties: false
@@ -672,6 +903,7 @@ components:
           format: int64
           readOnly: true
           example: 10
+          minimum: 1
         full_name:
           type: string
           minLength: 1
@@ -684,8 +916,7 @@ components:
           type: string
           format: date-time
           readOnly: true
-          example: "2026-11-07T10:30:00Z"
-
+          example: 2026-11-07T10:30:00Z
     ReaderInput:
       type: object
       additionalProperties: false
@@ -701,7 +932,6 @@ components:
           type: string
           format: email
           example: anna.smirnova@example.com
-
     Loan:
       type: object
       additionalProperties: false
@@ -718,23 +948,26 @@ components:
           format: int64
           readOnly: true
           example: 100
+          minimum: 1
         book_id:
           type: integer
           format: int64
           example: 1
+          minimum: 1
         reader_id:
           type: integer
           format: int64
           example: 10
+          minimum: 1
         loaned_at:
           type: string
           format: date-time
           readOnly: true
-          example: "2026-11-07T11:00:00Z"
+          example: 2026-11-07T11:00:00Z
         due_date:
           type: string
           format: date
-          example: "2026-11-21"
+          example: 2026-11-21
         returned_at:
           type:
             - string
@@ -743,7 +976,6 @@ components:
           readOnly: true
           description: Дата возврата или null, если книга ещё не возвращена
           example: null
-
     LoanCreateRequest:
       type: object
       additionalProperties: false
@@ -765,9 +997,9 @@ components:
         due_date:
           type: string
           format: date
-          description: Дата должна быть позже текущей даты
-          example: "2026-11-21"
-
+          description: Дата строго позже текущей даты UTC при первом выполнении. Динамическое правило проверяет будущий
+            сервер, JSON Schema проверяет только формат date. Examples используют текущую дату 2026-11-07.
+          example: 2026-11-21
     Pagination:
       type: object
       additionalProperties: false
@@ -790,11 +1022,12 @@ components:
           type: integer
           minimum: 0
           example: 42
+          description: Число записей после фильтрации до пагинации.
         total_pages:
           type: integer
           minimum: 0
           example: 3
-
+          description: ceil(total_items/limit); при total_items=0 равно 0.
     BookList:
       type: object
       additionalProperties: false
@@ -808,7 +1041,6 @@ components:
             $ref: "#/components/schemas/Book"
         pagination:
           $ref: "#/components/schemas/Pagination"
-
     ReaderList:
       type: object
       additionalProperties: false
@@ -822,7 +1054,6 @@ components:
             $ref: "#/components/schemas/Reader"
         pagination:
           $ref: "#/components/schemas/Pagination"
-
     LoanList:
       type: object
       additionalProperties: false
@@ -836,7 +1067,6 @@ components:
             $ref: "#/components/schemas/Loan"
         pagination:
           $ref: "#/components/schemas/Pagination"
-
     ErrorDetail:
       type: object
       additionalProperties: false
@@ -851,7 +1081,6 @@ components:
         message:
           type: string
           example: Дата должна быть позже текущей даты
-
     ErrorResponse:
       type: object
       additionalProperties: false
@@ -869,6 +1098,8 @@ components:
             - CONFLICT
             - BUSINESS_RULE_VIOLATION
             - IDEMPOTENCY_MISMATCH
+            - UNAUTHORIZED
+            - SERVICE_UNAVAILABLE
           example: VALIDATION_ERROR
         message:
           type: string
@@ -882,25 +1113,23 @@ components:
           items:
             $ref: "#/components/schemas/ErrorDetail"
           default: []
-
   responses:
     InvalidRequest:
-      description: Запрос имеет неправильный формат
+      description: "400: невалидный JSON, неизвестные/повторяющиеся query-параметры, неверный path/query или
+        отсутствующий/невалидный Idempotency-Key. Для тела после успешного разбора используется 422."
       content:
         application/json:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
           examples:
             invalid_request:
-              summary: Некорректный запрос
               value:
                 code: INVALID_REQUEST
-                message: Параметр limit имеет неправильный формат
+                message: Неверный формат запроса или параметров
                 request_id: 2d7526bb-08c8-4210-bc6f-b1bb4645a71f
                 details:
-                  - field: limit
-                    message: Ожидалось целое число
-
+                  - field: null
+                    message: Проверьте JSON, path, query и обязательные заголовки
     NotFound:
       description: Ресурс не найден
       content:
@@ -915,7 +1144,6 @@ components:
                 message: Запрошенный ресурс не найден
                 request_id: a5a89d41-f7cf-4345-a7b7-28ffd93c0190
                 details: []
-
     ValidationError:
       description: Данные не прошли проверку
       content:
@@ -932,7 +1160,6 @@ components:
                 details:
                   - field: due_date
                     message: Дата должна быть позже текущей даты
-
     Conflict:
       description: Операция конфликтует с текущим состоянием ресурса
       content:
@@ -947,7 +1174,6 @@ components:
                 message: Операция конфликтует с текущим состоянием ресурса
                 request_id: 27b857e7-dc92-4e4c-a556-c4526085823e
                 details: []
-
     BusinessRuleViolation:
       description: Нарушено бизнес-правило
       content:
@@ -962,7 +1188,6 @@ components:
                 message: Ресурс нельзя удалить при наличии активных выдач
                 request_id: 476e1bf4-6dc0-4a74-92bb-c35ec56b9afa
                 details: []
-
     LoanConflict:
       description: Выдача невозможна из-за конфликта или нарушения бизнес-правила
       content:
@@ -997,3 +1222,79 @@ components:
                 details:
                   - field: Idempotency-Key
                     message: Используйте новый ключ для другого запроса
+    Unauthorized:
+      description: Отсутствующий, просроченный или некорректный Bearer JWT. Используется единый ErrorResponse.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            unauthorized:
+              value:
+                code: UNAUTHORIZED
+                message: Требуется действительный Bearer JWT
+                request_id: 2d7526bb-08c8-4210-bc6f-b1bb4645a71f
+                details: []
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge; при неверном токене допускается error="invalid_token".
+          schema:
+            type: string
+          example: Bearer realm="library-api"
+    ServiceUnavailable:
+      description: Временный сбой обработки или ожидания результата. Повторите запрос с тем же ключом; этот ответ не
+        является финальным сохранённым результатом.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            unavailable:
+              value:
+                code: SERVICE_UNAVAILABLE
+                message: Результат операции временно недоступен; повторите с тем же ключом
+                request_id: 2d7526bb-08c8-4210-bc6f-b1bb4645a71f
+                details: []
+    BookValidationError:
+      description: "422: тело книги не соответствует BookInput."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            invalid_title:
+              value:
+                code: VALIDATION_ERROR
+                message: Переданные данные не прошли проверку
+                request_id: 2d7526bb-08c8-4210-bc6f-b1bb4645a71f
+                details:
+                  - field: title
+                    message: Строка должна содержать минимум один символ
+    ReaderValidationError:
+      description: "422: тело читателя не соответствует ReaderInput."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            invalid_email:
+              value:
+                code: VALIDATION_ERROR
+                message: Переданные данные не прошли проверку
+                request_id: 2d7526bb-08c8-4210-bc6f-b1bb4645a71f
+                details:
+                  - field: email
+                    message: Ожидался корректный адрес электронной почты
+    ReturnConflict:
+      description: "409 CONFLICT: выдача уже возвращена, включая проигравший конкурентный возврат."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          examples:
+            already_returned:
+              value:
+                code: CONFLICT
+                message: Книга по этой выдаче уже возвращена
+                request_id: 2d7526bb-08c8-4210-bc6f-b1bb4645a71f
+                details: []
